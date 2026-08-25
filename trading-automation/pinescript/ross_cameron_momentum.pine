@@ -1,0 +1,78 @@
+//@version=5
+strategy(
+     "Ross Cameron Style Momentum Strategy",
+     overlay=true,
+     initial_capital=25000,
+     default_qty_type=strategy.percent_of_equity,
+     default_qty_value=10,
+     calc_on_every_tick=false,
+     process_orders_on_close=true)
+
+// =========================================================================
+// This strategy is a simplified, mechanical approximation of the momentum
+// day-trading style popularized by Ross Cameron (Warrior Trading): trade
+// small/mid-cap stocks with unusually high relative volume, in an uptrend,
+// on a breakout above the opening range, with a tight ATR-based stop and a
+// fixed R-multiple target. It is a starting point to tune, not a
+// guaranteed-profitable system. Backtest and paper-trade thoroughly.
+// =========================================================================
+
+// ---------------- Inputs ----------------
+emaFastLen       = input.int(9, "Fast EMA Length", group="Trend")
+emaSlowLen       = input.int(20, "Slow EMA Length", group="Trend")
+volLookback      = input.int(20, "Volume Average Lookback", group="Momentum")
+relVolThreshold  = input.float(2.0, "Minimum Relative Volume", step=0.1, group="Momentum")
+orbLookback      = input.int(5, "Opening Range Breakout Lookback (bars)", group="Momentum")
+atrLen           = input.int(14, "ATR Length", group="Risk")
+atrStopMult      = input.float(1.5, "Stop Loss Distance (x ATR)", step=0.1, group="Risk")
+rMultipleTarget  = input.float(2.0, "Take Profit (R multiple)", step=0.1, group="Risk")
+sessionInput     = input.session("0930-1130", "Trading Session (exchange time)", group="Session")
+useSessionFilter = input.bool(true, "Restrict entries to session", group="Session")
+
+// Put your webhook secret in the alert MESSAGE box on TradingView, not here.
+// See trading-automation/README.md for the exact alert setup.
+webhookSecretPlaceholder = "REPLACE_WITH_YOUR_WEBHOOK_SECRET"
+
+// ---------------- Indicators ----------------
+emaFast = ta.ema(close, emaFastLen)
+emaSlow = ta.ema(close, emaSlowLen)
+vwapVal = ta.vwap(hlc3)
+avgVol  = ta.sma(volume, volLookback)
+relVol  = avgVol > 0 ? volume / avgVol : 0.0
+orbHigh = ta.highest(high, orbLookback)[1]
+atrVal  = ta.atr(atrLen)
+
+inSession = not useSessionFilter or not na(time(timeframe.period, sessionInput))
+
+// ---------------- Entry logic ----------------
+trendUp    = emaFast > emaSlow
+aboveVwap  = close > vwapVal
+highRelVol = relVol >= relVolThreshold
+breakout   = close > orbHigh
+
+longCondition = inSession and trendUp and aboveVwap and highRelVol and breakout and strategy.position_size == 0
+
+// ---------------- Risk management ----------------
+stopPrice    = close - atrVal * atrStopMult
+riskPerShare = close - stopPrice
+targetPrice  = close + riskPerShare * rMultipleTarget
+
+// ---------------- Orders & alert payloads ----------------
+// The alert() text set on the TradingView "Create Alert" dialog must be
+// exactly:  {{strategy.order.alert_message}}
+// so it gets replaced per-order with the JSON below.
+if longCondition and riskPerShare > 0
+    entryMsg = '{"secret":"' + webhookSecretPlaceholder + '","action":"buy","symbol":"' + syminfo.ticker +
+         '","price":' + str.tostring(close) + ',"stop_loss":' + str.tostring(stopPrice) +
+         ',"take_profit":' + str.tostring(targetPrice) + ',"strategy":"ross_cameron_momentum"}'
+    exitMsg = '{"secret":"' + webhookSecretPlaceholder + '","action":"close","symbol":"' + syminfo.ticker +
+         '","price":' + str.tostring(close) + ',"strategy":"ross_cameron_momentum"}'
+
+    strategy.entry("Long", strategy.long, alert_message=entryMsg)
+    strategy.exit("Exit Long", from_entry="Long", stop=stopPrice, limit=targetPrice, alert_message=exitMsg)
+
+// ---------------- Plots ----------------
+plot(emaFast, "EMA Fast", color=color.blue)
+plot(emaSlow, "EMA Slow", color=color.orange)
+plot(vwapVal, "VWAP", color=color.purple)
+plot(orbHigh, "Opening Range High", color=color.gray)
